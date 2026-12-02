@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { BookOpen, ChevronRight, LogOut, Search, Settings2, Share2 } from 'lucide-react'
+import { BookOpen, Bot, ChevronRight, LogOut, Search, Settings2, Share2 } from 'lucide-react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { client, friendlyError, getAppLanguage, isMissingAppSettingsTable, updateAppLanguage } from '../lib/data'
+import { client, friendlyError } from '../lib/data'
 import { supabase } from '../lib/supabase'
 import type { AppLanguage, QuestionType } from '../types/database'
+import { AIChatPanel } from './AIChatPanel'
 import { useToast } from './Toast'
 
 type SubjectSuggestion = { kind: 'subject'; id: string; name: string }
 type QuestionSuggestion = { kind: 'question'; id: string; type: QuestionType; question: string; answer: string; chapter_id: string }
 type SearchSuggestion = SubjectSuggestion | QuestionSuggestion
+type ChatMessage = { role: 'user' | 'assistant'; content: string }
 
 const LAST_ROUTE_KEY = 'study-notes:last-route'
 const LAST_SCROLL_KEY = 'study-notes:last-scroll'
@@ -30,10 +32,9 @@ export function AppShell() {
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([])
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
   const [searching, setSearching] = useState(false)
-  const [language, setLanguage] = useState<AppLanguage>('en')
-  const [languageLoaded, setLanguageLoaded] = useState(false)
-  const [languageAvailable, setLanguageAvailable] = useState(false)
-  const [savingLanguage, setSavingLanguage] = useState(false)
+  const language: AppLanguage = 'bn'
+  const [aiChatOpen, setAiChatOpen] = useState(false)
+  const [aiChats, setAiChats] = useState<Record<string, ChatMessage[]>>({})
   const [signOutConfirmationOpen, setSignOutConfirmationOpen] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const searchBox = useRef<HTMLDivElement>(null)
@@ -45,8 +46,17 @@ export function AppShell() {
   const location = useLocation()
   const notify = useToast()
   const subjectRoute = location.pathname.match(/^\/(?:manage\/)?subject\/[^/]+/)?.[0] ?? ''
+  const isSubjectPage = /^\/(?:manage\/)?subject\/[^/]+(?:\/|$)/.test(location.pathname)
+  const subjectId = location.pathname.match(/^\/(?:manage\/)?subject\/([^/]+)(?:\/|$)/)?.[1] ?? ''
   const manageRoute = location.pathname.startsWith('/manage')
   const chapterId = new URLSearchParams(location.search).get('chapter')
+  const aiChatKey = subjectId && chapterId ? `${subjectId}:${chapterId}` : ''
+  const aiChatMessages = aiChatKey ? aiChats[aiChatKey] ?? [] : []
+
+  function saveAiChatMessages(messages: ChatMessage[]) {
+    if (!aiChatKey) return
+    setAiChats((current) => ({ ...current, [aiChatKey]: messages }))
+  }
 
   useEffect(() => {
     const route = `${location.pathname}${location.search}${location.hash}`
@@ -136,55 +146,6 @@ export function AppShell() {
       document.removeEventListener('visibilitychange', saveWhenHidden)
     }
   }, [])
-
-  useEffect(() => {
-    let active = true
-    void getAppLanguage().then((savedLanguage) => {
-      if (active) {
-        setLanguage(savedLanguage)
-        setLanguageAvailable(true)
-      }
-    }).catch((error: unknown) => {
-      if (!active) return
-      if (isMissingAppSettingsTable(error)) {
-        setLanguageAvailable(false)
-      } else {
-        notify(friendlyError(error), 'error')
-      }
-    }).finally(() => {
-      if (active) setLanguageLoaded(true)
-    })
-    return () => { active = false }
-  }, [notify])
-
-  useEffect(() => {
-    if (!supabase || !languageAvailable) return
-    const database = supabase
-    const channel = database.channel('app-settings-language')
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'app_settings', filter: 'id=eq.true' }, (payload) => {
-        const savedLanguage = (payload.new as { language?: unknown }).language
-        if (savedLanguage === 'en' || savedLanguage === 'bn') setLanguage(savedLanguage)
-        else console.error('Received an invalid app language setting.')
-      })
-      .subscribe((status, error) => {
-        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          notify(error?.message ?? 'Could not sync the language setting across devices.', 'error')
-        }
-      })
-    return () => { void database.removeChannel(channel) }
-  }, [languageAvailable, notify])
-
-  async function changeLanguage(nextLanguage: AppLanguage) {
-    setSavingLanguage(true)
-    try {
-      await updateAppLanguage(nextLanguage)
-      setLanguage(nextLanguage)
-    } catch (error) {
-      notify(friendlyError(error), 'error')
-    } finally {
-      setSavingLanguage(false)
-    }
-  }
 
   async function signOut() {
     if (!supabase) return
@@ -285,6 +246,24 @@ export function AppShell() {
     }
   }, [])
 
+  useEffect(() => {
+    if (!isSubjectPage || !chapterId) setAiChatOpen(false)
+  }, [chapterId, isSubjectPage])
+
+  useEffect(() => {
+    if (!aiChatOpen) return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape') setAiChatOpen(false)
+    }
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [aiChatOpen])
+
   function openSuggestion(suggestion: SearchSuggestion) {
     if (suggestion.kind === 'subject') {
       navigate(`/subject/${suggestion.id}`)
@@ -319,13 +298,16 @@ export function AppShell() {
             </div>}
           </div>
           <Link className="icon-button shares-link" to="/shares" aria-label="Manage shared links" title="Manage shared links"><Share2 size={18} /></Link>
-          {manageRoute && <label className="language-picker"><select value={language} disabled={!languageLoaded || !languageAvailable || savingLanguage} onChange={(event) => void changeLanguage(event.target.value as AppLanguage)} aria-label="Question language"><option value="en">English</option><option value="bn">বাংলা</option></select></label>}
+          {isSubjectPage && chapterId && <button className={`button ai-agent-toggle ${aiChatOpen ? 'active' : ''}`} type="button" aria-label={aiChatOpen ? 'AI চ্যাট বন্ধ করুন' : 'AI চ্যাট খুলুন'} title="AI Agent" aria-expanded={aiChatOpen} aria-controls="ai-chat-panel" onClick={() => setAiChatOpen((open) => !open)}><Bot size={17} /><span>AI Agent</span></button>}
           <Link className={`button manager-link ${manageRoute ? 'active' : ''}`} to="/manage" aria-label="Manage study notes" title="Manage study notes"><Settings2 size={16} /><span>{language === 'bn' ? 'ম্যানেজ' : 'Manage'}</span></Link>
           <button className="icon-button" onClick={() => setSignOutConfirmationOpen(true)} aria-label="Sign out" title="Sign out"><LogOut size={18} /></button>
         </div>
       </header>
-      {!languageAvailable && languageLoaded && <p className="settings-migration-notice" role="alert">Language settings need setup. Run <code>supabase/migrations/20261010_app_language.sql</code> in your Supabase SQL Editor, then reload.</p>}
       <Outlet context={{ language }} />
+      {aiChatOpen && isSubjectPage && chapterId && <>
+        <button className="ai-chat-scrim" type="button" aria-label="চ্যাট বন্ধ করুন" onClick={() => setAiChatOpen(false)} />
+        <AIChatPanel key={`${subjectId}:${chapterId}`} subjectId={subjectId} chapterId={chapterId} messages={aiChatMessages} onMessagesChange={saveAiChatMessages} onClose={() => setAiChatOpen(false)} />
+      </>}
       {signOutConfirmationOpen && <div className="dialog-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !signingOut && setSignOutConfirmationOpen(false)}>
         <section className="dialog-card logout-dialog" role="dialog" aria-modal="true" aria-labelledby="sign-out-title">
           <span className="eyebrow">SIGN OUT</span>

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import type { Session } from '@supabase/supabase-js'
 import { AppShell } from './components/AppShell'
@@ -53,7 +53,10 @@ function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [checkingSession, setCheckingSession] = useState(true)
   const [adminAllowed, setAdminAllowed] = useState(false)
+  const [adminCheckedUserId, setAdminCheckedUserId] = useState<string | null>(null)
   const [accessDenied, setAccessDenied] = useState(false)
+  const authEventObserved = useRef(false)
+  const userId = session?.user.id ?? null
 
   useEffect(() => {
     if (!supabase) {
@@ -63,16 +66,20 @@ function App() {
     let active = true
     void supabase.auth.getSession().then(({ data, error }) => {
       if (error) console.error('Could not restore the Supabase session:', error.message)
-      if (active) {
+      if (active && !authEventObserved.current) {
         setSession(data.session)
-        setAdminAllowed(false)
         setCheckingSession(false)
       }
     })
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, currentSession) => {
       if (active) {
+        authEventObserved.current = true
         setSession(currentSession)
-        setAdminAllowed(false)
+        setCheckingSession(false)
+        if (!currentSession) {
+          setAdminAllowed(false)
+          setAdminCheckedUserId(null)
+        }
         if (currentSession) setAccessDenied(false)
       }
     })
@@ -83,30 +90,31 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!session || !supabase) {
+    if (!userId || !supabase) {
       setAdminAllowed(false)
+      setAdminCheckedUserId(null)
       return
     }
     const database = supabase
     let active = true
-    void database.from('admin_config').select('user_id').eq('user_id', session.user.id).maybeSingle().then(async ({ data, error }) => {
+    void database.from('admin_config').select('user_id').eq('user_id', userId).maybeSingle().then(async ({ data, error }) => {
       if (error) console.error('Could not verify admin access:', error.message)
-      const allowed = !error && data?.user_id === session.user.id
-      if (active) {
-        setAdminAllowed(allowed)
-        if (!allowed) setAccessDenied(true)
-      }
+      const allowed = !error && data?.user_id === userId
+      if (!active) return
+      setAdminAllowed(allowed)
+      setAdminCheckedUserId(userId)
+      if (allowed) setAccessDenied(false)
       if (!allowed) {
         const { error: signOutError } = await database.auth.signOut()
         if (signOutError) console.error('Could not sign out a non-admin account:', signOutError.message)
       }
     })
     return () => { active = false }
-  }, [session])
+  }, [userId])
 
   if (!isSupabaseConfigured) return <SetupNotice />
   if (checkingSession) return <main className="auth-shell"><div className="loading-block" role="status" aria-label="Loading" /></main>
-  if (session && !adminAllowed) return <main className="auth-shell"><div className="loading-block" role="status" aria-label="Verifying admin access" /></main>
+  if (session && (!adminAllowed || adminCheckedUserId !== session.user.id)) return <main className="auth-shell"><div className="loading-block" role="status" aria-label="Verifying admin access" /></main>
 
   return <ToastProvider><Routes>
     <Route path="/s/:token" element={<Suspense fallback={<main className="shared-shell"><div className="loading-panel" role="status" aria-label="Loading shared notes" /></main>}><SharedView /></Suspense>} />

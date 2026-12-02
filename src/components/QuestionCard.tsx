@@ -4,6 +4,7 @@ import { common, createLowlight } from 'lowlight'
 import { ChevronDown, ChevronUp, MoreHorizontal, Pencil, Share2, Trash2 } from 'lucide-react'
 import type { Question, ShareScope } from '../types/database'
 import { client, friendlyError } from '../lib/data'
+import type { HighlightNode } from '../lib/codeHighlight'
 import { parseFlowchart, flowchartImageSource } from '../lib/flowchart'
 import { orderedListStyleForType, questionImagePath } from '../lib/richText'
 import { ShareDialog } from './ShareDialog'
@@ -30,14 +31,6 @@ DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
 })
 
 const codeLowlight = createLowlight(common)
-
-interface HighlightNode {
-  type: 'root' | 'text' | 'element'
-  value?: string
-  tagName?: string
-  properties?: { className?: string[] }
-  children?: HighlightNode[]
-}
 
 function appendHighlightNodes(parent: HTMLElement, nodes: HighlightNode[]) {
   for (const node of nodes) {

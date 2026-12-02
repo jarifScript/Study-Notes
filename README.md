@@ -79,6 +79,35 @@ npx supabase functions deploy shared-image --no-verify-jwt
 
 The function uses Supabase's `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` server-side environment variables. `--no-verify-jwt` is required because the shared page is anonymous; the function itself validates the high-entropy share token and limits signing to images present in that share's scoped RPC response. Do not expose the service-role key to the browser.
 
+## AI chat setup
+
+The chapter AI chat appears after a chapter is selected and grounds chapter
+questions in that chapter's topic list and saved questions and answers. It can
+also answer general questions using relevant background knowledge; it only
+declines explicit requests for a different named chapter. It uses Groq's
+`openai/gpt-oss-120b` model on the $0 Free plan. Free-plan limits can still
+temporarily reject requests; do not upgrade to the paid Developer plan or add
+billing if you need to keep usage free.
+
+1. In Supabase Dashboard, open **Edge Functions → Secrets**
+   and add `GROQ_API_KEY` with your Groq API key as its value. Do not add it
+   to `.env.local`, a `VITE_` variable, or frontend code.
+2. Deploy the authenticated function from the project folder:
+
+   ```powershell
+   npx.cmd supabase@latest functions deploy ai-chat
+   ```
+
+The function validates the signed-in user, loads only the selected subject or
+chapter's notes using that user's Supabase access, then sends the question to
+Groq's OpenAI-compatible `https://api.groq.com/openai/v1/chat/completions`
+endpoint. It uses one fixed model and has no paid-model fallback. It does not
+persist chat history server-side or log prompts, responses, or the API key.
+The browser keeps separate chapter chats in memory for the current site
+session; they are cleared when the page is reloaded or closed. After testing,
+remove the old `GOOGLE_AI_STUDIO_API_KEY`, `OPENROUTER_API_KEY`, `ZAI_API_KEY`,
+and `ZENMUX_API_KEY` secrets from Supabase.
+
 ## Deploy to Vercel
 
 1. Import this repository in Vercel and keep the project root as the Vite app root.
